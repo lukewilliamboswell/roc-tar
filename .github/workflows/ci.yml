@@ -106,6 +106,9 @@ jobs:
         run: roc version | grep -F "$ROC_NIGHTLY"
 
       # Builds and runs every target, then fails if one target failed.
+      # The targets name the roc-star platform of a local checkout
+      # (../../roc-fuzz/platform/main.roc) until roc-star has a release:
+      # this job cannot pass before the header has the release URL.
       - name: Build and run the fuzz targets
         env:
           ARTIFACT_ROOT: ${{ runner.temp }}/fuzz-artifacts
@@ -129,7 +132,7 @@ jobs:
             echo "::group::$target"
             if roc build --fuzz "$target.roc" \
               && "./$target" run --runs="$FUZZ_RUNS" --seed="$FUZZ_SEED" --time=0 \
-                --artifact-dir="$ARTIFACT_ROOT/$target"; then
+                --report-dir="$ARTIFACT_ROOT/$target"; then
               echo "::endgroup::"
             else
               echo "::endgroup::"
@@ -142,6 +145,7 @@ jobs:
             exit 1
           fi
 
+      # Each target's report directory has report.json and the saved inputs.
       # Replay a saved input with: ./<target> replay <file>
       - name: Upload the saved failures
         if: failure()
