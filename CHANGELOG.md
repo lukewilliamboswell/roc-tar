@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+| Change | Kind | What to do |
+| --- | --- | --- |
+| `Tar.create` copies the data of each member once, into one list of the archive size (before: twice, with allocations of 4 times the archive size for one large file). `Tar.Writer.add` copies it once, into the chunk. A ustar header is one list of 512 bytes (before: about 30 allocations for each member). The bytes do not change. | Faster | |
+| `Tar.check_portable_path` (and `Tar.roc_accepts`) makes the upper-case form of each part once (before: once for each of the 22 reserved names): about 30 times fewer allocations. | Faster | |
+
+The L1 fuzz targets use roc-star (the platform after roc-fuzz) from a local checkout, and `bench/workloads.roc` has roc-star `Bench` workloads of the reader and the writer.
+
 ## 0.0.3-rc1
 
 A release candidate, from the fork `lukewilliamboswell/roc-tar`.

@@ -289,8 +289,8 @@ Tar :: {
 			if part == ['.'] {
 				return Err(DotPart)
 			}
-			base = c_until(part, '.')
-			if reserved_names.any(|name| ascii_upper(base) == name) {
+			upper = ascii_upper(c_until(part, '.'))
+			if reserved_names.contains(upper) {
 				return Err(ReservedName)
 			}
 			last = part.last() ?? 0
@@ -431,12 +431,12 @@ Tar :: {
 		## bytes, as one chunk.
 		add : Tar.Writer, Tar.Member -> Try({ writer : Tar.Writer, chunk : List(U8) }, Tar.WriteError)
 		add = |w, m| {
-			key = check_member(m, w.paths, w.files)?
-			files = match m.kind {
-				File(_) | HardLink(_) => w.files.insert(key)
-				_ => w.files
-			}
-			Ok({ writer: { paths: w.paths.insert(key), files }, chunk: member_bytes(m) })
+			next = advance(w, m)?
+			head = member_head(m)
+			data = member_data(m)
+			pad = pad_of(data.len())
+			chunk = add_zeros(add_piece(add_piece(List.with_capacity(head.len() + data.len() + pad), head), data), pad)
+			Ok({ writer: next, chunk })
 		}
 
 		## The last chunk of the archive: two zero blocks.
@@ -475,14 +475,26 @@ Tar :: {
 	## The archive of these members, in this order, then two zero blocks.
 	create : List(Tar.Member) -> Try(List(U8), Tar.WriteError)
 	create = |members| {
+		# Check each member and make its headers, then copy the headers and
+		# the data once, into one list of the archive size.
 		var $w = Tar.writer({})
-		var $out = []
+		var $heads = List.with_capacity(members.len())
+		var $total = 2 * block_size
 		for m in members {
-			added = $w.add(m)?
-			$w = added.writer
-			$out = $out.concat(added.chunk)
+			$w = advance($w, m)?
+			head = member_head(m)
+			size = member_data(m).len()
+			$total = $total + head.len() + size + pad_of(size)
+			$heads = $heads.append(head)
 		}
-		Ok($out.concat($w.end()))
+		var $out = List.with_capacity($total)
+		var $k = 0
+		for m in members {
+			data = member_data(m)
+			$out = add_zeros(add_piece(add_piece($out, $heads.get($k) ?? []), data), pad_of(data.len()))
+			$k = $k + 1
+		}
+		Ok(add_zeros($out, 2 * block_size))
 	}
 
 	## A text for each writer error, in English.
@@ -1024,18 +1036,47 @@ max_octal_7 = 0o7777777
 max_octal_11 : U64
 max_octal_11 = 0o77777777777
 
-# The chunk of one checked member: a pax `x` header if a field does not fit,
-# the ustar header, the data, the padding.
-member_bytes : Tar.Member -> List(U8)
-member_bytes = |m| {
-	path = m.path.to_utf8()
-	(type, link, data) = match m.kind {
-		File(d) => ('0', [], d)
-		Dir => ('5', [], [])
-		Symlink(t) => ('2', t.to_utf8(), [])
-		HardLink(t) => ('1', t.to_utf8(), [])
+# The writer after one more member: check it and keep its path.
+advance : Tar.Writer, Tar.Member -> Try(Tar.Writer, Tar.WriteError)
+advance = |w, m| {
+	key = check_member(m, w.paths, w.files)?
+	files = match m.kind {
+		File(_) | HardLink(_) => w.files.insert(key)
+		_ => w.files
 	}
-	size = data.len()
+	Ok({ paths: w.paths.insert(key), files })
+}
+
+# The data of a member: the bytes of a regular file, else none.
+member_data : Tar.Member -> List(U8)
+member_data = |m| match m.kind {
+	File(d) => d
+	_ => []
+}
+
+# `buf`, then `n` zero bytes.
+add_zeros : List(U8), U64 -> List(U8)
+add_zeros = |buf, n| {
+	var $out = buf
+	for _k in 0.U64..<n {
+		$out = $out.append(0)
+	}
+	$out
+}
+
+# The headers of one checked member: a pax `x` header if a field does not
+# fit, then the ustar header. The data and the padding to 512 bytes come
+# after them.
+member_head : Tar.Member -> List(U8)
+member_head = |m| {
+	path = m.path.to_utf8()
+	(type, link) = match m.kind {
+		File(_) => ('0', [])
+		Dir => ('5', [])
+		Symlink(t) => ('2', t.to_utf8())
+		HardLink(t) => ('1', t.to_utf8())
+	}
+	size = member_data(m).len()
 	(prefix, name, path_rec) = match ustar_split(path) {
 		Ok((p, n)) => (p, n, [])
 		Err(NoSplit) => ([], fit(path, 100), pax_record("path", path))
@@ -1059,11 +1100,7 @@ member_bytes = |m| {
 			.concat(List.repeat(0, pad_of(records.len())))
 	}
 	header = ustar_header({ name, prefix, mode: m.mode.to_u64(), uid: uid_field, gid: gid_field, size: size_field, mtime: mtime_field, type, link: link_field, uname: uname_field, gname: gname_field })
-	List.with_capacity(pax.len() + block_size + size + pad_of(size))
-		.concat(pax)
-		.concat(header)
-		.concat(data)
-		.concat(List.repeat(0, pad_of(size)))
+	pax.concat(header)
 }
 
 # A number for an octal field, or 0 and a pax record when it does not fit.
@@ -1135,40 +1172,62 @@ UstarFields : { name : List(U8), prefix : List(U8), mode : U64, uid : U64, gid :
 # space (as GNU tar). The device numbers are 0.
 ustar_header : UstarFields -> List(U8)
 ustar_header = |f| {
-	fields = field(f.name, 100)
-		.concat(octal_field(f.mode, 8))
-		.concat(octal_field(f.uid, 8))
-		.concat(octal_field(f.gid, 8))
-		.concat(octal_field(f.size, 12))
-		.concat(octal_field(f.mtime, 12))
-		.concat(List.repeat(' ', 8))
-		.append(f.type)
-		.concat(field(f.link, 100))
-		.concat(['u', 's', 't', 'a', 'r', 0, '0', '0'])
-		.concat(field(f.uname, 32))
-		.concat(field(f.gname, 32))
-		.concat(octal_field(0, 8))
-		.concat(octal_field(0, 8))
-		.concat(field(f.prefix, 155))
-		.concat(List.repeat(0, 12))
+	# The fields go in order into one list of 512 bytes, with spaces in the
+	# checksum field; then the checksum replaces them, in place.
+	fields = List.with_capacity(block_size)
+		|> add_field(f.name, 100)
+		|> add_octal(f.mode, 8)
+		|> add_octal(f.uid, 8)
+		|> add_octal(f.gid, 8)
+		|> add_octal(f.size, 12)
+		|> add_octal(f.mtime, 12)
+		|> add_bytes([' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '])
+		|> add_bytes([f.type])
+		|> add_field(f.link, 100)
+		|> add_bytes(['u', 's', 't', 'a', 'r', 0, '0', '0'])
+		|> add_field(f.uname, 32)
+		|> add_field(f.gname, 32)
+		|> add_octal(0, 8)
+		|> add_octal(0, 8)
+		|> add_field(f.prefix, 155)
+		|> add_field([], 12)
 	sum = fields.fold(0.U64, |acc, b| acc + b.to_u64())
-	fields.take_first(148).concat(octal_field(sum, 7)).append(' ').concat(fields.drop_first(156))
+	var $h = fields
+	var $k = 0
+	for b in add_octal(List.with_capacity(8), sum, 7).append(' ') {
+		$h = $h.set(148 + $k, b) ?? $h
+		$k = $k + 1
+	}
+	$h
 }
 
-# The bytes and NUL bytes to `width`.
-field : List(U8), U64 -> List(U8)
-field = |bytes, width| bytes.concat(List.repeat(0, width - bytes.len()))
-
-# `width - 1` octal digits with leading zeros, then NUL.
-octal_field : U64, U64 -> List(U8)
-octal_field = |value, width| {
-	var $digits = List.repeat('0', width - 1)
-	var $v = value
-	var $k = width - 1
-	while $k > 0 {
-		$k = $k - 1
-		$digits = $digits.set($k, '0' + ($v % 8).to_u8_wrap()) ?? $digits
-		$v = $v // 8
+# Append each byte (into the capacity of `buf`: no concat, which gives a new
+# list when `buf` is empty).
+add_bytes : List(U8), List(U8) -> List(U8)
+add_bytes = |buf, bytes| {
+	var $out = buf
+	for b in bytes {
+		$out = $out.append(b)
 	}
-	$digits.append(0)
+	$out
+}
+
+# Append the bytes and NUL bytes to `width`.
+add_field : List(U8), List(U8), U64 -> List(U8)
+add_field = |buf, bytes, width| add_zeros(add_bytes(buf, bytes), width - bytes.len())
+
+# Append the last `width - 1` octal digits of `value`, with leading zeros,
+# then NUL.
+add_octal : List(U8), U64, U64 -> List(U8)
+add_octal = |buf, value, width| {
+	var $div = 1.U64
+	for _k in 1.U64..<(width - 1) {
+		$div = $div * 8
+	}
+	var $out = buf
+	for _k in 0.U64..<(width - 1) {
+		$out = $out.append('0' + (value // $div % 8).to_u8_wrap())
+		$div = $div // 8
+	}
+	$out.append(0)
 }

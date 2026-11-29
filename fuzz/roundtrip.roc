@@ -1,9 +1,9 @@
 app [target] {
-	fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.4.3/41NK5FShyGC9Z8HNpUdUeXMWwLmLNfFxsfmLvdPL4Fxb.tar.zst",
 	pkg: "../package/main.roc",
+	star: platform "../../roc-fuzz/platform/main.roc",
 }
 
-import fuzz.Fuzz
+import star.Fuzz
 import pkg.Tar
 
 # L1 (REG2, REG3, API): two writers make an archive of the same random
@@ -21,6 +21,9 @@ import pkg.Tar
 Member : { path : Str, data : List(U8), form : U8, kind : U8, ids : U64, name : List(U8), depth : U8 }
 
 Input := { members : List({ name : List(U8), data : List(U8), form : U8, depth : U8, kind : U8, ids : U64 }), chunk : U64 }.{
+	parser_for : _
+	encoder_for : _
+
 	generator_for : Fuzz.FuzzEncoding -> Fuzz.Generator(Input)
 	generator_for = |_| {
 		members: Fuzz.list(
@@ -269,6 +272,7 @@ test = |input| {
 
 target = Fuzz.target_with({
 	name: "roundtrip",
+	examples: [],
 	generator: Input.generator_for(Default),
 	test,
 	show: |input| Str.inspect(tar_members(members_of(input))),

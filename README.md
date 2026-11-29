@@ -192,6 +192,8 @@ The reader never keeps a slice of a chunk: a Roc `List.sublist` or `Str.from_utf
 2. All at once: `Tar.create(members)` gives the archive.
 3. Or one member at a time: `Tar.writer({})`, then for each member `writer.add(member)?` gives `{ writer, chunk }`, and at the end `writer.end()` gives the last chunk. The chunks, in order, are the bytes of `Tar.create` for the same members.
 
+`Tar.create` makes the headers of all members first, then copies the headers and the data once, into one list of the archive size. `Writer.add` copies the data of the member once, into the chunk.
+
 ```roc
 import tar.Tar
 
@@ -345,12 +347,12 @@ header_and_paths = |chunks| {
 | Layer | Files | Tool |
 | --- | --- | --- |
 | L0 | `tests/header.roc` (fields, types, checksum, octal, magic, paths, `check_path`), `tests/stream.roc` (a split at each byte, chunks of 1 to 1100 bytes, a cut at each byte, the end blocks, padding), `tests/meta.roc` (pax `x` and `g`, GNU `L` and `K`), `tests/limits.roc` (each limit), `tests/portable.roc` (each rule of `check_portable_path` and `roc_accepts`, and the verdicts of `roc bundle` in `tests/fixtures/portable.tsv`, made by `scripts/portable-oracle.sh`), `tests/state.roc` (the state bound), `tests/fixtures.roc` (archives of GNU tar 1.35 in the gnu, pax and ustar formats and of roc bundle, against their `tar -tv`), `tests/write.roc` (the writer: each header field, the prefix split, each pax record, each error and its text, the chunks of `Tar.writer`, and the bytes of `tests/fixtures/written.tar`) | `roc test` |
-| L1 | `fuzz/split.roc` (on mutated archives and on any bytes: no crash, and the chunk sizes do not change the result), `fuzz/roundtrip.roc` (random members written two ways and read back in random chunks: by a writer in the file, independent of the package, with ustar prefix, pax `path` or GNU `L`; and by `Tar.create` with each member kind and random fields, so each pax record is used, and the chunks of `Tar.writer` are the same bytes) | [roc-fuzz](https://github.com/lukewilliamboswell/roc-fuzz) 0.4.3 |
+| L1 | `fuzz/split.roc` (on mutated archives and on any bytes: no crash, and the chunk sizes do not change the result), `fuzz/roundtrip.roc` (random members written two ways and read back in random chunks: by a writer in the file, independent of the package, with ustar prefix, pax `path` or GNU `L`; and by `Tar.create` with each member kind and random fields, so each pax record is used, and the chunks of `Tar.writer` are the same bytes) | [roc-star](https://github.com/lukewilliamboswell/roc-star) (not released: a local checkout, see below) |
 | Real bundles | `scripts/bundles.sh [ROC] [FILE.tar.zst...]`: `tests/tools/tarlist.roc` (basic-cli, reads standard input in chunks) against GNU `tar -tv`, for the fixtures and each bundle in the roc cache | basic-cli 0.26.0, GNU tar |
 | Writer and tools | `scripts/writer.sh [ROC] [FILE.tar...]`: `tests/tools/tarwrite.roc` (basic-cli) writes a sample with each member kind and each pax record. It must be `tests/fixtures/written.tar`, this reader and GNU `tar -tv` must list the same members, and GNU tar and bsdtar must list and extract it the same (`tests/tools/tartools.py`: mode, owner ids and names, size, path, link, and the extracted bytes, modes, mtimes, links and hard link groups). `FIX=1` writes the fixture again. | basic-cli 0.26.0, GNU tar, bsdtar |
 | Mutations | `scripts/mutants.py ROC [ID...]`: 24 changes to tricky rules of `package/Tar.roc` (17 of the reader, 7 of the writer); each must make a test fail | `roc test` |
 
-`scripts/test.sh [ROC [FUZZ_ROC]]` runs `roc check`, `roc fmt --check`, the L0 tests and the L1 targets. `scripts/fixtures.sh` makes `tests/fixtures/` again. Use the nightly in `.roc-version` (the nightly of the Cloudflare Workers platform 0.0.2). CI (`.github/workflows/ci.yml`) runs the same checks on that nightly. The package also checks and passes `tests/header.roc` on `nightly-2026-10-14-38a3029`, and `scripts/test.sh` passes on `nightly-2026-11-18-a520eed` and Roc `0.1.0_RC1` (2026-11-24).
+`scripts/test.sh [ROC [FUZZ_ROC]]` runs `roc check`, `roc fmt --check`, the L0 tests, the L1 targets and `roc check` of `bench/workloads.roc`. The L1 targets and the workloads use the roc-star platform by path, `../../roc-fuzz/platform/main.roc`: the roc-star repository must be checked out next to this one as `roc-fuzz`, with its prebuilt host libraries, until roc-star has a release. Build them with a nightly that roc-star supports (`FUZZ_ROC`; nightly-2026-11-25-d5a4f1e on 2026-11-29). `scripts/fixtures.sh` makes `tests/fixtures/` again. Use the nightly in `.roc-version` (the nightly of the Cloudflare Workers platform 0.0.2). CI (`.github/workflows/ci.yml`) runs the same checks on that nightly. The package also checks and passes `tests/header.roc` on `nightly-2026-10-14-38a3029`, and `scripts/test.sh` passes on `nightly-2026-11-18-a520eed` and Roc `0.1.0_RC1` (2026-11-24).
 
 `scripts/bundles.sh` on 2026-11-01: the 5 fixtures and the 36 bundles of the local roc cache (2 KB to 100 MB unpacked) give the same members as GNU tar 1.35.
 
@@ -449,6 +451,45 @@ The differences between the zstd modes are noise (10 tar readers are not slower 
 Before the copy rule of the Memory section, `Str.from_utf8` and `List.concat` gave texts and lists that shared the decoded chunks, and the paths kept the chunks: the live peak of `tarzstd` for basic-cli was 11.2 MB in place of 5.3 MB. The copy fixed it.
 
 Not about tar, for the registry: the zstd decode of the platform is the cost. It runs at about 40 to 60 MB of output a second in Node and slower in workerd. The first estimate of R-PU38 ("much less than 1 s" for basic-cli) is low by 2 to 5 times; the time is still far inside 30 s.
+
+## Workloads
+
+`bench/workloads.roc` has [roc-star](https://github.com/lukewilliamboswell/roc-star) `Bench` workloads: each builds an archive or a list of members in `setup` (not measured) and measures one read or one write. Each `run` gives back its input with its result, so that freeing a large input is not part of the measurement. `bench` runs on Apple Silicon macOS; it needs the roc-star checkout at `../roc-fuzz` (see Tests).
+
+```sh
+roc build --debug bench/workloads.roc --output=.work/bench/workloads-1  # a new output path for each build
+.work/bench/workloads-1 bench                                            # all, about 2.5 minutes
+.work/bench/workloads-1 bench 'create: one large file' --agent           # one workload, a Markdown report
+```
+
+| Workload | Size | Measures |
+| --- | --- | --- |
+| `read: skip many small members`, `read: collect many small members` | members (250 to 8000) of 512 bytes, 64 KiB chunks | `push` with `Skip` or `Collect` |
+| `read: many small members in 100-byte chunks`, `read: many small members in one chunk` | members (250 to 8000) | the split header path; one push with all events |
+| `read: skip one large member`, `read: collect one large member` | KiB of one member (256 to 8192), 64 KiB chunks | the body path |
+| `read: pax paths of 100 members`, `read: GNU long names of 100 members` | bytes of each path (256 to 8192) | pax `path` and GNU `L` |
+| `read: one pax header of many records` | records (250 to 8000) | `parse_pax` |
+| `create: many small files`, `writer: many small files, one chunk each` | members (250 to 8000) of 512 bytes | `Tar.create`, `Tar.Writer.add` |
+| `create: one large file` | KiB of one file (256 to 8192) | `Tar.create` |
+| `create: pax paths of 100 members` | bytes of each path (256 to 8192) | the pax `path` record |
+| `check_portable_path: one deep path` | bytes (30 to 240) in parts of 8 bytes | `check_portable_path` |
+| `registry: list a 240-member bundle and keep main.roc` (scenario) | 6.3 MB, 64 KiB chunks | the tar step of `bench/app.roc` (`mode=tarzstd&raw=1`) |
+| `read the roc bundle fixture` (scenario) | 46 KB, one chunk | a real `roc bundle` archive |
+
+2026-11-29, nightly-2026-11-25-d5a4f1e, arm64 macOS, a shared machine (time is noisy; compare instructions and allocations). Every workload grows linearly or slower in instructions, allocations and requested bytes (the fits below n^1 are a fixed cost plus a linear one). The reader skips a member at about 1,100 instructions for each 64 KiB chunk and reads a header in about 15,000 instructions (the checksum is about a quarter of it).
+
+The workloads found three costs in the writer and the path checks, fixed in this version with no change of the bytes (instructions and requested bytes at the largest size):
+
+| Workload | Before | After |
+| --- | --- | --- |
+| `create: one large file` (8 MiB) | 14.4 M instructions, 32.0 MiB requested | 5.8 M, 8.0 MiB |
+| `create: many small files` (8000) | 221.8 M, 71.6 MiB, 264 k allocations | 157.8 M, 17.6 MiB, 80 k |
+| `writer: many small files, one chunk each` (8000) | 202.1 M, 48.2 MiB | 154.4 M, 17.4 MiB |
+| `check_portable_path: one deep path` (240 bytes) | 320.6 k, 13.3 KiB, 695 allocations | 53.6 k, 4.1 KiB, 65 |
+
+1. `Tar.create` copied the data twice: `List.with_capacity(n).concat(header)` gives `header` back (a concat to an empty list returns the second list, so the capacity was lost), and the two end blocks grew the archive list again. Now it makes all headers first and copies them and the data into one list of the archive size.
+2. A ustar header was about 16 concats and 7 octal lists: now one list of 512 bytes.
+3. `check_portable_path` made the upper-case form of each part once for each of the 22 reserved names.
 
 ## Release
 

@@ -1,9 +1,9 @@
 app [target] {
-	fuzz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.4.3/41NK5FShyGC9Z8HNpUdUeXMWwLmLNfFxsfmLvdPL4Fxb.tar.zst",
 	pkg: "../package/main.roc",
+	star: platform "../../roc-fuzz/platform/main.roc",
 }
 
-import fuzz.Fuzz
+import star.Fuzz
 import pkg.Tar
 import "../tests/fixtures/gnu.tar" as gnu : List(U8)
 import "../tests/fixtures/pax.tar" as pax : List(U8)
@@ -20,6 +20,9 @@ seeds : List(List(U8))
 seeds = [gnu, pax, ustar, roc_bundle]
 
 Input := { seed : U64, cut : U64, drop : U64, insert : List(U8), raw : Bool, sizes : List(U8) }.{
+	parser_for : _
+	encoder_for : _
+
 	generator_for : Fuzz.FuzzEncoding -> Fuzz.Generator(Input)
 	generator_for = |_| {
 		seed: Fuzz.u64,
@@ -87,6 +90,7 @@ test = |input| {
 
 target = Fuzz.target_with({
 	name: "split",
+	examples: [],
 	generator: Input.generator_for(Default),
 	test,
 	show: |input| Str.inspect(input),
